@@ -5468,14 +5468,131 @@ class SprunkiGamePlayer:
         except Exception:
             return ""
 
+    def _set_fullscreen_via_cdp(self):
+        """Enter Chrome fullscreen via browser-level CDP without requiring OS foreground focus."""
+        browser_ws = None
+        try:
+            ws_url = self._get_websocket_url()
+            if not ws_url:
+                print("   ⚠️ CDP fullscreen fallback failed: page WebSocket URL unavailable.")
+                return False
+
+            target_id = None
+            if "/devtools/page/" in ws_url:
+                target_id = ws_url.rstrip("/").rsplit("/", 1)[-1] or None
+
+            port = getattr(self, "debugging_port", 9222)
+            version_resp = requests.get(f"http://localhost:{port}/json/version", timeout=5)
+            if version_resp.status_code != 200:
+                print(f"   ⚠️ CDP fullscreen fallback failed: /json/version HTTP {version_resp.status_code}.")
+                return False
+
+            browser_ws_url = (version_resp.json() or {}).get("webSocketDebuggerUrl")
+            if not browser_ws_url:
+                print("   ⚠️ CDP fullscreen fallback failed: webSocketDebuggerUrl missing.")
+                return False
+
+            browser_ws = websocket.create_connection(browser_ws_url, timeout=10)
+
+            get_window_cmd = {"method": "Browser.getWindowForTarget"}
+            if target_id:
+                get_window_cmd["params"] = {"targetId": target_id}
+            win_resp = self._send_cdp_command(browser_ws, get_window_cmd, timeout=10)
+            result = (win_resp or {}).get("result") or {}
+            window_id = result.get("windowId")
+            if window_id is None:
+                print(f"   ⚠️ CDP fullscreen fallback failed: could not resolve windowId ({win_resp}).")
+                return False
+
+            current_state = ((result.get("bounds") or {}).get("windowState") or "").lower()
+            if current_state == "fullscreen":
+                print(f"   ✅ CDP fullscreen confirmed (already fullscreen, windowId={window_id}).")
+                return True
+
+            if current_state == "minimized":
+                self._send_cdp_command(
+                    browser_ws,
+                    {
+                        "method": "Browser.setWindowBounds",
+                        "params": {"windowId": window_id, "bounds": {"windowState": "normal"}},
+                    },
+                    timeout=10,
+                )
+                time.sleep(0.2)
+
+            set_resp = self._send_cdp_command(
+                browser_ws,
+                {
+                    "method": "Browser.setWindowBounds",
+                    "params": {"windowId": window_id, "bounds": {"windowState": "fullscreen"}},
+                },
+                timeout=10,
+            )
+            if not set_resp or set_resp.get("error"):
+                print(f"   ⚠️ CDP fullscreen fallback failed: {set_resp}")
+                return False
+
+            time.sleep(0.5)
+            bounds_resp = self._send_cdp_command(
+                browser_ws,
+                {"method": "Browser.getWindowBounds", "params": {"windowId": window_id}},
+                timeout=10,
+            )
+            final_state = ((((bounds_resp or {}).get("result") or {}).get("bounds") or {}).get("windowState") or "").lower()
+            if final_state != "fullscreen":
+                # Some Chrome builds need normal -> fullscreen transition when starting from maximized.
+                self._send_cdp_command(
+                    browser_ws,
+                    {
+                        "method": "Browser.setWindowBounds",
+                        "params": {"windowId": window_id, "bounds": {"windowState": "normal"}},
+                    },
+                    timeout=10,
+                )
+                time.sleep(0.2)
+                retry_resp = self._send_cdp_command(
+                    browser_ws,
+                    {
+                        "method": "Browser.setWindowBounds",
+                        "params": {"windowId": window_id, "bounds": {"windowState": "fullscreen"}},
+                    },
+                    timeout=10,
+                )
+                if not retry_resp or retry_resp.get("error"):
+                    print(f"   ⚠️ CDP fullscreen fallback retry failed: {retry_resp}")
+                    return False
+                time.sleep(0.5)
+                bounds_resp = self._send_cdp_command(
+                    browser_ws,
+                    {"method": "Browser.getWindowBounds", "params": {"windowId": window_id}},
+                    timeout=10,
+                )
+                final_state = ((((bounds_resp or {}).get("result") or {}).get("bounds") or {}).get("windowState") or "").lower()
+                if final_state != "fullscreen":
+                    print(f"   ⚠️ CDP fullscreen fallback did not reach fullscreen (state={final_state!r}).")
+                    return False
+
+            time.sleep(1.0)
+            print(f"   ✅ CDP fullscreen fallback succeeded (windowId={window_id}, state={final_state}).")
+            return True
+        except Exception as e:
+            print(f"   ⚠️ CDP fullscreen fallback error: {e}")
+            return False
+        finally:
+            if browser_ws is not None:
+                try:
+                    browser_ws.close()
+                except Exception:
+                    pass
+
     def press_f11_for_game_fullscreen(self):
-        """Press F11 only when the Cocrea/Chrome game window is definitely foreground."""
+        """Press F11 when Chrome is foreground, falling back to CDP fullscreen otherwise."""
         try:
             print("   -> Preparing Chrome focus before F11 true fullscreen...")
-            game_window = next((w for w in gw.getWindowsWithTitle('cocrea.world') or gw.getWindowsWithTitle('Chrome') if w.title), None)
+            game_window = self._find_game_browser_window()
             if not game_window:
-                print("   ⚠️ F11 skipped: no safe Cocrea/Chrome game window found.")
-                return False
+                print("   ⚠️ F11 skipped: no safe Cocrea/Chrome game window found. Trying CDP fullscreen fallback...")
+                return self._set_fullscreen_via_cdp()
 
             try:
                 game_window.restore()
@@ -5487,16 +5604,19 @@ class SprunkiGamePlayer:
 
             foreground_title = self._get_foreground_window_title()
             if not self._is_game_browser_title(foreground_title):
-                print(f"   ⚠️ F11 skipped: foreground is not Chrome/Cocrea: {foreground_title[:80]!r}")
-                return False
+                print(
+                    f"   ⚠️ F11 skipped: foreground is not Chrome/Cocrea: {foreground_title[:80]!r}. "
+                    "Trying CDP fullscreen fallback..."
+                )
+                return self._set_fullscreen_via_cdp()
 
             print(f"   ✅ F11 target confirmed: {foreground_title[:80]}...")
             pyautogui.press('f11')
             time.sleep(3)
             return True
         except Exception as e:
-            print(f"   ⚠️ F11 fullscreen skipped due to focus safety error: {e}")
-            return False
+            print(f"   ⚠️ F11 fullscreen skipped due to focus safety error: {e}. Trying CDP fullscreen fallback...")
+            return self._set_fullscreen_via_cdp()
 
     def wait_for_complete_game_readiness(self, url):
         """
