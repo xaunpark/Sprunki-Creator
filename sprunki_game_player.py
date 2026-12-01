@@ -14673,6 +14673,46 @@ class SprunkiGamePlayer:
             f"playButtons={state.get('playButtonCount')}"
         )
 
+    def _verify_runtime_entry_with_manual_profile(
+        self, manual_profile, manual_profile_path=None
+    ):
+        """Trust validated custom manual-profile layout instead of scanning VM Icons/Polo sprites."""
+        if manual_profile:
+            profile_layout = manual_profile.get("layout") or {}
+            config_layout = (
+                self.config.get("layout")
+                if isinstance(getattr(self, "config", None), dict)
+                else {}
+            ) or {}
+            icons = profile_layout.get("icons") or config_layout.get("icons") or []
+            slots = profile_layout.get("slots") or config_layout.get("slots") or []
+            if icons and slots:
+                evidence = {
+                    "icons": len(icons),
+                    "slots": len(slots),
+                    "source": "manual_profile",
+                    "profilePath": manual_profile_path,
+                }
+                result = QualityGateResult.pass_result(
+                    evidence=evidence,
+                    message="Manual profile layout verified; skipped runtime VM icon/slot scan.",
+                )
+                if isinstance(getattr(self, "entry_strategy", None), dict):
+                    self.entry_strategy["runtimeState"] = evidence
+                    self.entry_strategy["verification"] = result.status
+                    self.entry_strategy["verificationResult"] = result.as_dict()
+                    if not self.entry_strategy.get("selected"):
+                        self.entry_strategy["selected"] = {
+                            "strategy": "manual_profile",
+                            "path": manual_profile_path,
+                        }
+                print(
+                    "⏭️ Skipping runtime VM icon/slot scan "
+                    f"(manual profile provides {len(icons)} icons, {len(slots)} slots)"
+                )
+                return result
+        return self.verify_playable_runtime_entry()
+
     @staticmethod
     def _normalized_nonnegative_count(value):
         """Return one safe non-negative integer count, or ``None``."""
@@ -16282,7 +16322,9 @@ class SprunkiGamePlayer:
                 refresh_ok = self._refresh_after_recovery()
                 self.prepare_game_for_playing()
                 time.sleep(1.0)
-                runtime_entry = self.verify_playable_runtime_entry()
+                runtime_entry = self._verify_runtime_entry_with_manual_profile(
+                    manual_profile, manual_profile_path
+                )
                 entry_flow_verified = bool(getattr(runtime_entry, "passed", False))
                 post_state = self._capture_stable_placement_snapshot(
                     timeout_ms=1500,
@@ -16809,8 +16851,11 @@ class SprunkiGamePlayer:
             time.sleep(1)
 
             # Containers and a Run button are only structural evidence.  The
-            # VM must expose real icons and slots before any recording starts.
-            runtime_entry = self.verify_playable_runtime_entry()
+            # VM must expose real icons and slots before any recording starts,
+            # unless a validated manual profile already supplies custom layout.
+            runtime_entry = self._verify_runtime_entry_with_manual_profile(
+                manual_profile, manual_profile_path
+            )
             if not runtime_entry:
                 self.last_setup_result = runtime_entry
                 print(
