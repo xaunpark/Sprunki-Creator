@@ -183,6 +183,50 @@ class CdpFullscreenFallbackTests(unittest.TestCase):
         self.assertFalse(ok)
         fake_browser_ws.close.assert_called_once()
 
+    def test_f11_triggers_cdp_fallback_without_second_f11_when_window_stays_maximized(self):
+        player = _make_player()
+        fake_window = Mock()
+        player._find_game_browser_window = Mock(return_value=fake_window)
+        player.safe_activate_window = Mock(return_value=True)
+        player.safe_maximize_window = Mock(return_value=True)
+        player._get_foreground_window_title = Mock(
+            return_value="Sprunke: Megaswap Phase 3 - Google Chrome"
+        )
+        player._get_browser_window_state_via_cdp = Mock(return_value="maximized")
+        player._set_fullscreen_via_cdp = Mock(return_value=True)
+
+        with patch("sprunki_game_player.pyautogui.press") as mock_press, patch(
+            "sprunki_game_player.time.sleep"
+        ):
+            ok = player.press_f11_for_game_fullscreen()
+
+        self.assertTrue(ok)
+        mock_press.assert_called_once_with("f11")
+        player._get_browser_window_state_via_cdp.assert_called_once()
+        player._set_fullscreen_via_cdp.assert_called_once()
+
+    def test_f11_skips_cdp_fallback_when_cdp_confirms_fullscreen(self):
+        player = _make_player()
+        fake_window = Mock()
+        player._find_game_browser_window = Mock(return_value=fake_window)
+        player.safe_activate_window = Mock(return_value=True)
+        player.safe_maximize_window = Mock(return_value=True)
+        player._get_foreground_window_title = Mock(
+            return_value="Sprunke: Megaswap Phase 3 - Google Chrome"
+        )
+        player._get_browser_window_state_via_cdp = Mock(return_value="fullscreen")
+        player._set_fullscreen_via_cdp = Mock(return_value=True)
+
+        with patch("sprunki_game_player.pyautogui.press") as mock_press, patch(
+            "sprunki_game_player.time.sleep"
+        ):
+            ok = player.press_f11_for_game_fullscreen()
+
+        self.assertTrue(ok)
+        mock_press.assert_called_once_with("f11")
+        player._get_browser_window_state_via_cdp.assert_called_once()
+        player._set_fullscreen_via_cdp.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

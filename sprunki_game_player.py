@@ -5585,6 +5585,44 @@ class SprunkiGamePlayer:
                 except Exception:
                     pass
 
+    def _get_browser_window_state_via_cdp(self):
+        """Return Chrome's current windowState via browser-level CDP, or None if unavailable."""
+        browser_ws = None
+        try:
+            port = getattr(self, "debugging_port", 9222)
+            version_resp = requests.get(f"http://localhost:{port}/json/version", timeout=3)
+            if version_resp.status_code != 200:
+                return None
+
+            browser_ws_url = (version_resp.json() or {}).get("webSocketDebuggerUrl")
+            if not browser_ws_url:
+                return None
+
+            ws_url = self._get_websocket_url()
+            if not ws_url:
+                return None
+
+            target_id = None
+            if "/devtools/page/" in ws_url:
+                target_id = ws_url.rstrip("/").rsplit("/", 1)[-1] or None
+
+            browser_ws = websocket.create_connection(browser_ws_url, timeout=5)
+            get_window_cmd = {"method": "Browser.getWindowForTarget"}
+            if target_id:
+                get_window_cmd["params"] = {"targetId": target_id}
+            win_resp = self._send_cdp_command(browser_ws, get_window_cmd, timeout=5)
+            bounds = ((win_resp or {}).get("result") or {}).get("bounds") or {}
+            state = (bounds.get("windowState") or "").lower()
+            return state or None
+        except Exception:
+            return None
+        finally:
+            if browser_ws is not None:
+                try:
+                    browser_ws.close()
+                except Exception:
+                    pass
+
     def press_f11_for_game_fullscreen(self):
         """Press F11 when Chrome is foreground, falling back to CDP fullscreen otherwise."""
         try:
@@ -5613,6 +5651,13 @@ class SprunkiGamePlayer:
             print(f"   ✅ F11 target confirmed: {foreground_title[:80]}...")
             pyautogui.press('f11')
             time.sleep(3)
+            window_state = self._get_browser_window_state_via_cdp()
+            if window_state and window_state != "fullscreen":
+                print(
+                    f"   ⚠️ F11 did not reach fullscreen (state={window_state!r}). "
+                    "Trying CDP fullscreen fallback..."
+                )
+                return self._set_fullscreen_via_cdp()
             return True
         except Exception as e:
             print(f"   ⚠️ F11 fullscreen skipped due to focus safety error: {e}. Trying CDP fullscreen fallback...")

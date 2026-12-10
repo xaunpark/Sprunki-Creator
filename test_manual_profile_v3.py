@@ -8,6 +8,7 @@ from manual_profile_v3 import (
     build_manual_profile_context,
     materialize_tracker_profile,
     project_v3_content_to_legacy_profile,
+    validate_context_runtime_viewport,
     verify_queue_profile,
     viewport_action_to_pixels,
 )
@@ -236,6 +237,49 @@ class ManualProfileV3ContractTests(unittest.TestCase):
         )
         self.assertEqual(content, original)
         self.assertNotEqual(projected["layout"]["icons"][0]["x"], content["layout"]["icons"][0]["x"])
+
+    def test_accepts_small_live_viewport_jitter_and_rejects_real_mismatch(self):
+        envelope = _envelope(self.content)
+        # 1px and 2px fullscreen jitter (e.g. Windows/Chrome 1920x1079) should pass.
+        for live_vp in ({"width": 1920, "height": 1079}, {"width": 1920, "height": 1078}):
+            result = verify_queue_profile(envelope, self.content["canonicalUrl"], live_vp, 9)
+            self.assertEqual(result, self.content)
+
+        # Runtime recovery check (e.g. mid-session Re-Run) also allows +/-2px jitter.
+        context = build_manual_profile_context(envelope, field_present=True, expected_revision_id=9)
+        materialized = materialize_tracker_profile(
+            context,
+            expected_url=self.content["canonicalUrl"],
+            live_viewport={"width": 1920, "height": 1080},
+        )
+        validate_context_runtime_viewport(materialized, {"width": 1920, "height": 1079})
+        validate_context_runtime_viewport(materialized, {"width": 1920, "height": 1078})
+
+        # Beyond 2px (e.g. 3px off, taskbar visible, wrong resolution) must still fail.
+        for bad_vp in (
+            {"width": 1920, "height": 1077},
+            {"width": 1920, "height": 1040},
+            {"width": 1366, "height": 768},
+        ):
+            with self.assertRaises(ManualProfileV3Error) as err:
+                verify_queue_profile(envelope, self.content["canonicalUrl"], bad_vp, 9)
+            self.assertTrue(str(err.exception).startswith("manual_profile_viewport_mismatch:"))
+            with self.assertRaises(ManualProfileV3Error) as runtime_err:
+                validate_context_runtime_viewport(materialized, bad_vp)
+            self.assertTrue(str(runtime_err.exception).startswith("manual_profile_viewport_mismatch:"))
+
+        # Recorded profile capture viewport vs expected environment remains exact.
+        bad_recorded = json.loads(json.dumps(self.content))
+        bad_recorded["capture"]["viewport"] = {"width": 1920, "height": 1079}
+        with self.assertRaises(ManualProfileV3Error) as env_err:
+            verify_queue_profile(
+                _envelope(bad_recorded),
+                bad_recorded["canonicalUrl"],
+                {"width": 1920, "height": 1079},
+                9,
+                {"width": 1920, "height": 1080},
+            )
+        self.assertEqual(str(env_err.exception), "invalid_capture_environment")
 
 
 if __name__ == "__main__":

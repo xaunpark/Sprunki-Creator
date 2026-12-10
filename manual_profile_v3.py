@@ -26,6 +26,7 @@ class ManualProfileV3Error(ValueError):
 
 
 DEFAULT_EXPECTED_VIEWPORT = {"width": 1920, "height": 1080}
+LIVE_VIEWPORT_TOLERANCE_PX = 2
 MAX_ACTIONS = 256
 MAX_SINGLE_DURATION_MS = 10 * 60 * 1000
 MAX_TOTAL_DURATION_MS = 30 * 60 * 1000
@@ -518,11 +519,26 @@ def verify_queue_profile(
         environment_width, environment_height = _viewport_dimensions(expected_environment_viewport)
         if (recorded_width, recorded_height) != (environment_width, environment_height):
             raise ManualProfileV3Error("invalid_capture_environment")
-    if (recorded_width, recorded_height) != (live_width, live_height):
+    if not _live_viewport_matches(recorded_width, recorded_height, live_width, live_height):
         raise ManualProfileV3Error(
             f"manual_profile_viewport_mismatch:{live_width}x{live_height}!={recorded_width}x{recorded_height}"
         )
     return content
+
+
+def _live_viewport_matches(
+    expected_width: int,
+    expected_height: int,
+    live_width: int,
+    live_height: int,
+    tolerance_px: int = LIVE_VIEWPORT_TOLERANCE_PX,
+) -> bool:
+    """Allow small OS/Chrome fullscreen jitter (e.g. 1920x1079 vs 1920x1080)."""
+
+    return (
+        abs(expected_width - live_width) <= tolerance_px
+        and abs(expected_height - live_height) <= tolerance_px
+    )
 
 
 def viewport_action_to_pixels(action: Mapping[str, Any], viewport: Mapping[str, Any]) -> Dict[str, Any]:
@@ -641,7 +657,7 @@ def validate_context_runtime_viewport(
     expected = context.audit.get("viewport") or {}
     expected_width, expected_height = _viewport_dimensions(expected)
     live_width, live_height = _viewport_dimensions(live_viewport)
-    if (expected_width, expected_height) != (live_width, live_height):
+    if not _live_viewport_matches(expected_width, expected_height, live_width, live_height):
         raise ManualProfileV3Error(
             f"manual_profile_viewport_mismatch:{live_width}x{live_height}!={expected_width}x{expected_height}"
         )
