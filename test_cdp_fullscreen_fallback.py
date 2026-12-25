@@ -227,6 +227,90 @@ class CdpFullscreenFallbackTests(unittest.TestCase):
         player._get_browser_window_state_via_cdp.assert_called_once()
         player._set_fullscreen_via_cdp.assert_not_called()
 
+    def test_click_fullscreen_cdp_uses_hash_independent_cocrea_selectors(self):
+        player = _make_player()
+        player._get_websocket_url = Mock(
+            return_value="ws://localhost:9222/devtools/page/TARGET123"
+        )
+        captured_cmds = []
+
+        def fake_send_cdp(ws, cmd, timeout=10):
+            captured_cmds.append(cmd)
+            return {
+                "result": {
+                    "result": {
+                        "value": {
+                            "success": True,
+                            "method": "direct_click",
+                            "candidate": "fullscreen",
+                            "verified": True,
+                            "successCriteria": ["gameContainerChange"],
+                        }
+                    }
+                }
+            }
+
+        player._send_cdp_command = Mock(side_effect=fake_send_cdp)
+        fake_ws = MagicMock()
+
+        with patch(
+            "sprunki_game_player.websocket.create_connection", return_value=fake_ws
+        ):
+            ok = player._click_fullscreen_button_cdp_only(wait_time=5)
+
+        self.assertTrue(ok)
+        self.assertEqual(len(captured_cmds), 1)
+        expr = captured_cmds[0]["params"]["expression"]
+        self.assertIn('[class*="style_gandi-player-actions-icon"]', expr)
+        self.assertIn('[class*="style_gandi-player-actions-item"]', expr)
+        self.assertIn('[class*="style_gandi-player-wrapper"]', expr)
+        self.assertIn('[class*="style_stage-player"]', expr)
+        for stale_hash in ("__uoqdH", "__WCs0P", "__0Xy7d"):
+            self.assertNotIn(stale_hash, expr)
+        fake_ws.close.assert_called_once()
+
+    def test_click_run_cdp_prioritizes_hash_independent_run_button_selector(self):
+        player = _make_player()
+        player._get_websocket_url = Mock(
+            return_value="ws://localhost:9222/devtools/page/TARGET123"
+        )
+        captured_cmds = []
+
+        def fake_send_cdp(ws, cmd, timeout=10):
+            captured_cmds.append(cmd)
+            if cmd["method"] == "Runtime.evaluate":
+                return {
+                    "result": {
+                        "result": {
+                            "value": {
+                                "success": True,
+                                "method": "bounds_then_cdp_mouse",
+                                "strategy": 'button[class*="style_run-button"]',
+                                "x": 430.0,
+                                "y": 506.0,
+                            }
+                        }
+                    }
+                }
+            return {"result": {}}
+
+        player._send_cdp_command = Mock(side_effect=fake_send_cdp)
+        fake_ws = MagicMock()
+
+        with patch(
+            "sprunki_game_player.websocket.create_connection", return_value=fake_ws
+        ), patch("sprunki_game_player.time.sleep"):
+            ok = player._click_run_button_cdp_only()
+
+        self.assertTrue(ok)
+        eval_expr = captured_cmds[0]["params"]["expression"]
+        self.assertNotIn(".style_run-button__VjFSY", eval_expr)
+        self.assertLess(
+            eval_expr.index('button[class*="style_run-button"]'),
+            eval_expr.index("button.MuiButton-contained.MuiButton-containedPrimary"),
+        )
+        fake_ws.close.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4645,9 +4645,9 @@ class SprunkiGamePlayer:
                     ".ccw-stage-wrapper", 
                     "#stage-canvas-wrapper", 
                     "canvas",
-                    ".style_gandi-player-wrapper__WCs0P",
-                    ".style_stage-player__0Xy7d",
-                    ".style_stage-cover__VITCW",
+                    "[class*='style_gandi-player-wrapper']",
+                    "[class*='style_stage-player']",
+                    "[class*='style_stage-cover']",
                     ".gandi_stage_stage_1fD7k",
                     "[class*='stage']",
                     "[class*='player']",
@@ -4777,7 +4777,7 @@ class SprunkiGamePlayer:
                         'button[class*="run"]',
                         'button[class*="play"]', 
                         'button[class*="start"]',
-                        '.style_run-button__VjFSY',
+                        '[class*="style_run-button"]',
                         '.MuiButton-contained',
                         'button:contains("Run")',
                         'button:contains("Play")',
@@ -5053,7 +5053,7 @@ class SprunkiGamePlayer:
                 
                 // Check Run button
                 const runButtonSelectors = [
-                    '.style_run-button__VjFSY',
+                    '[class*="style_run-button"]',
                     'button[class*="run"]',
                     'button.MuiButton-contained'
                 ];
@@ -8195,9 +8195,9 @@ class SprunkiGamePlayer:
             (() => {
                 try {
                     const selectors = [
-                        '.style_run-button__VjFSY',
-                        'button.MuiButton-contained.MuiButton-containedPrimary',
                         'button[class*="style_run-button"]',
+                        '[class*="style_run-button"]',
+                        'button.MuiButton-contained.MuiButton-containedPrimary',
                         'button[class*="run"]',
                         'button[class*="play"]',
                         'button[class*="start"]',
@@ -8533,8 +8533,8 @@ class SprunkiGamePlayer:
                         
                         // Check game container for fullscreen classes/styles
                         const gameContainers = [
-                            '.style_gandi-player-wrapper__WCs0P',
-                            '.style_stage-player__0Xy7d',
+                            '[class*="style_gandi-player-wrapper"]',
+                            '[class*="style_stage-player"]',
                             '.ccw-stage-wrapper'
                         ];
                         
@@ -8583,15 +8583,55 @@ class SprunkiGamePlayer:
                     }}
                     
                     function findFullscreenButton() {{
-                        const allIcons = document.querySelectorAll('.style_gandi-player-actions-icon__uoqdH');
-                        console.log(`ðŸŽ¯ Analyzing ${{allIcons.length}} action icons...`);
+                        const isVisible = (el) => {{
+                            if (!el) return false;
+                            const rect = el.getBoundingClientRect();
+                            const style = window.getComputedStyle(el);
+                            return rect.width > 0 && rect.height > 0 &&
+                                style.display !== 'none' &&
+                                style.visibility !== 'hidden' &&
+                                style.opacity !== '0';
+                        }};
+
+                        // Strategy 1: Hash-independent player action icons analyzed by SVG
+                        const allIcons = document.querySelectorAll('[class*="style_gandi-player-actions-icon"]');
+                        console.log(`🎯 Analyzing ${{allIcons.length}} action icons...`);
                         
                         for (let i = 0; i < allIcons.length; i++) {{
+                            if (!isVisible(allIcons[i])) continue;
                             const result = analyzeIconBySVG(allIcons[i]);
                             console.log(`Icon ${{i + 1}}: ${{result.type}} (${{result.pathCount}} paths)`);
                             
                             if (result.type === 'fullscreen' || result.type === 'likely_fullscreen') {{
                                 return {{ element: allIcons[i], ...result, index: i }};
+                            }}
+                        }}
+
+                        // Strategy 2: Action item text / label fallback ("Full screen" / "Fullscreen")
+                        const actionItems = document.querySelectorAll(
+                            '[class*="style_gandi-player-actions-item"], [class*="gandi-player-actions"] button, [class*="gandi-player-actions"] [role="button"]'
+                        );
+                        for (let i = 0; i < actionItems.length; i++) {{
+                            const item = actionItems[i];
+                            if (!isVisible(item)) continue;
+                            const labelText = (item.innerText || item.textContent || item.getAttribute('aria-label') || item.getAttribute('title') || '').trim().toLowerCase();
+                            if (labelText === 'full screen' || labelText === 'fullscreen') {{
+                                const iconChild = item.querySelector('[class*="style_gandi-player-actions-icon"]');
+                                const target = (iconChild && isVisible(iconChild)) ? iconChild : item;
+                                return {{ element: target, type: 'fullscreen_label', pathCount: target.querySelectorAll('path').length, index: i }};
+                            }}
+                        }}
+
+                        // Strategy 3: Any 40x40 SVG inside player actions/wrapper matching fullscreen SVG
+                        const playerSvgs = document.querySelectorAll(
+                            '[class*="gandi-player-actions"] svg[viewBox="0 0 40 40"], [class*="gandi-player-wrapper"] svg[viewBox="0 0 40 40"]'
+                        );
+                        for (let i = 0; i < playerSvgs.length; i++) {{
+                            const container = playerSvgs[i].parentElement;
+                            if (!isVisible(container)) continue;
+                            const result = analyzeIconBySVG(container);
+                            if (result.type === 'fullscreen' || result.type === 'likely_fullscreen') {{
+                                return {{ element: container, ...result, index: i }};
                             }}
                         }}
                         
