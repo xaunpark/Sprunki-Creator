@@ -1323,6 +1323,114 @@ class ReturnActionPolicyTests(unittest.TestCase):
         self.assertEqual(board_state, "UNKNOWN")
         self.assertEqual(evidence["reason"], "cleanup_signal_conflict")
 
+    def test_comprehensive_slot_state_skips_individual_fallback_when_missing_counter_unavailable(self):
+        player = object.__new__(SprunkiGamePlayer)
+        player.characters_available = True
+        player.putted_chars_available = False
+        player.get_placement_snapshot_batch = Mock(
+            return_value={
+                "timestamp": 1000,
+                "sequence": 1,
+                "characters": ["0"] * 8,
+                "charactersCount": 0,
+                "puttedCharacters": None,
+                "polos": ["0"] * 8,
+                "polosOccupiedCount": 0,
+                "polosSignalValid": True,
+                "polosLength": 8,
+                "buttonEnableList": None,
+                "available": {
+                    "characters": True,
+                    "putted": False,
+                    "polos": True,
+                    "buttons": False,
+                },
+            }
+        )
+        player.get_dual_counts_individual = Mock(side_effect=AssertionError("should not call dual individual"))
+        player._get_characters_count_individual = Mock(side_effect=AssertionError("should not re-read characters"))
+        player._get_putted_chars_individual = Mock(side_effect=AssertionError("should not read unavailable putted"))
+
+        state = player.get_comprehensive_slot_state()
+
+        self.assertIsNotNone(state)
+        self.assertEqual(state["characters_count"], 0)
+        self.assertIsNone(state["putted_characters"])
+        player.get_dual_counts_individual.assert_not_called()
+        player._get_characters_count_individual.assert_not_called()
+        player._get_putted_chars_individual.assert_not_called()
+
+    def test_comprehensive_slot_state_respects_batch_available_false_for_characters(self):
+        player = object.__new__(SprunkiGamePlayer)
+        player.characters_available = True
+        player.putted_chars_available = True
+        player.get_placement_snapshot_batch = Mock(
+            return_value={
+                "timestamp": 1000,
+                "sequence": 2,
+                "characters": None,
+                "charactersCount": None,
+                "puttedCharacters": 2,
+                "polos": None,
+                "available": {
+                    "characters": False,
+                    "putted": True,
+                    "polos": False,
+                    "buttons": False,
+                },
+            }
+        )
+        player._get_characters_count_individual = Mock(return_value=0)
+        player._get_putted_chars_individual = Mock(return_value=2)
+
+        state = player.get_comprehensive_slot_state()
+
+        self.assertIsNotNone(state)
+        self.assertIsNone(state["characters_count"])
+        self.assertEqual(state["putted_characters"], 2)
+        player._get_characters_count_individual.assert_not_called()
+        player._get_putted_chars_individual.assert_not_called()
+
+    def test_comprehensive_slot_state_supplements_only_missing_available_counter(self):
+        player = object.__new__(SprunkiGamePlayer)
+        player.characters_available = True
+        player.putted_chars_available = True
+        player.get_placement_snapshot_batch = Mock(
+            return_value={
+                "timestamp": 1000,
+                "sequence": 3,
+                "characters": ["0"] * 8,
+                "charactersCount": 0,
+                "puttedCharacters": None,
+                "polos": ["0"] * 8,
+            }
+        )
+        player._get_characters_count_individual = Mock(return_value=99)
+        player._get_putted_chars_individual = Mock(return_value=1)
+
+        state = player.get_comprehensive_slot_state()
+
+        self.assertEqual(state["characters_count"], 0)
+        self.assertEqual(state["putted_characters"], 1)
+        player._get_characters_count_individual.assert_not_called()
+        player._get_putted_chars_individual.assert_called_once()
+
+    def test_get_websocket_url_prefers_ipv4_loopback_for_existing_localhost_url(self):
+        player = object.__new__(SprunkiGamePlayer)
+        player.debugging_port = 9222
+        player.ws_url = "ws://localhost:9222/devtools/page/ABC123"
+        fake_ws = Mock()
+
+        with patch("websocket.create_connection", return_value=fake_ws) as mock_connect:
+            resolved = player._get_websocket_url()
+
+        self.assertEqual(resolved, "ws://127.0.0.1:9222/devtools/page/ABC123")
+        self.assertEqual(player.ws_url, "ws://127.0.0.1:9222/devtools/page/ABC123")
+        mock_connect.assert_called_once_with(
+            "ws://127.0.0.1:9222/devtools/page/ABC123", timeout=3
+        )
+        fake_ws.close.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

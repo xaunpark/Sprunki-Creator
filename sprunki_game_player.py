@@ -6116,6 +6116,17 @@ class SprunkiGamePlayer:
             print(f"   âŒ Extension health check error: {e}")
             return False
 
+    @staticmethod
+    def _prefer_ipv4_loopback_ws_url(ws_url):
+        """Rewrite ws://localhost:<port> to ws://127.0.0.1:<port> to avoid Windows IPv6 ::1 2s SYN delays."""
+        if not isinstance(ws_url, str):
+            return ws_url
+        if ws_url.startswith("ws://localhost:"):
+            return "ws://127.0.0.1:" + ws_url[len("ws://localhost:"):]
+        if ws_url.startswith("wss://localhost:"):
+            return "wss://127.0.0.1:" + ws_url[len("wss://localhost:"):]
+        return ws_url
+
     def _get_websocket_url(self, max_retries=5, retry_delay=2):
         """
         🔍 FIXED: Get WebSocket URL with retry mechanism and health verification. Automatically invalidates stale URLs.
@@ -6124,16 +6135,23 @@ class SprunkiGamePlayer:
 
         # Nếu ws_url đã có, hãy kiểm tra xem nó còn "sống" không
         if self.ws_url:
-            try:
-                # Cố gắng tạo một kết nối ngắn để kiểm tra
-                ws_test = websocket.create_connection(self.ws_url, timeout=3) # Bây giờ sẽ không báo lỗi nữa
-                ws_test.close()
-                print(f"   ✅ Existing WebSocket URL is still valid: {self.ws_url[:60]}...")
-                return self.ws_url
-            except Exception:
-                # Nếu kết nối thất bại, URL này đã cũ. Xóa nó đi.
-                print(f"   ⚠️ Stale WebSocket URL detected. Invalidating and fetching a new one.")
-                self.ws_url = None # 🔥 ĐÂY LÀ ĐIỂM QUAN TRỌNG
+            preferred_url = self._prefer_ipv4_loopback_ws_url(self.ws_url)
+            probe_urls = [preferred_url]
+            if self.ws_url not in probe_urls:
+                probe_urls.append(self.ws_url)
+            for candidate_url in probe_urls:
+                try:
+                    # Cố gắng tạo một kết nối ngắn để kiểm tra
+                    ws_test = websocket.create_connection(candidate_url, timeout=3)
+                    ws_test.close()
+                    self.ws_url = candidate_url
+                    print(f"   ✅ Existing WebSocket URL is still valid: {self.ws_url[:60]}...")
+                    return self.ws_url
+                except Exception:
+                    continue
+            # Nếu kết nối thất bại, URL này đã cũ. Xóa nó đi.
+            print(f"   ⚠️ Stale WebSocket URL detected. Invalidating and fetching a new one.")
+            self.ws_url = None # 🔥 ĐÂY LÀ ĐIỂM QUAN TRỌNG
         
         print(f"🔍 Getting WebSocket URL with retry (max: {max_retries} attempts)...")
         
@@ -6141,12 +6159,19 @@ class SprunkiGamePlayer:
             try:
                 print(f"   🔄 WebSocket attempt {attempt}/{max_retries}...")
                 
-                # Check if Chrome debug port is accessible
+                # Check if Chrome debug port is accessible (prefer IPv4 127.0.0.1 to avoid Windows ::1 2s stall)
                 import socket
+                debug_host = "127.0.0.1"
                 sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 sock.settimeout(3)
-                port_result = sock.connect_ex(('localhost', self.debugging_port))
+                port_result = sock.connect_ex((debug_host, self.debugging_port))
                 sock.close()
+                if port_result != 0:
+                    debug_host = "localhost"
+                    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    sock.settimeout(3)
+                    port_result = sock.connect_ex((debug_host, self.debugging_port))
+                    sock.close()
                 
                 if port_result != 0:
                     print(f"   ⚠️ Port {self.debugging_port} not accessible, Chrome may not be ready")
@@ -6160,7 +6185,7 @@ class SprunkiGamePlayer:
                 
                 # Port accessible, try to get tabs
                 import requests
-                response = requests.get(f"http://localhost:{self.debugging_port}/json", timeout=5)
+                response = requests.get(f"http://{debug_host}:{self.debugging_port}/json", timeout=5)
                 
                 if response.status_code != 200:
                     print(f"   ⚠️ HTTP {response.status_code} from debug endpoint")
@@ -6218,7 +6243,7 @@ class SprunkiGamePlayer:
                         return None
                 
                 # Test WebSocket connection
-                ws_url = target_tab['webSocketDebuggerUrl']
+                ws_url = self._prefer_ipv4_loopback_ws_url(target_tab['webSocketDebuggerUrl'])
                 print(f"   🔌 Testing WebSocket connection to: {ws_url[:50]}...")
                 
                 try:
@@ -12026,19 +12051,36 @@ class SprunkiGamePlayer:
                 if snapshot and snapshot.has_known_signal:
                     characters_count = snapshot.characters_count
                     putted_count = snapshot.putted_count
-                    if characters_count is None or putted_count is None:
-                        # The atomic reader can legitimately expose only one
-                        # aggregate variable on a mod.  Supplement missing
-                        # counters, but let stable-snapshot validation decide
-                        # whether the combined observations are coherent.
-                        try:
-                            fallback_characters, fallback_putted = self.get_dual_counts_individual()
-                        except Exception:
-                            fallback_characters, fallback_putted = None, None
-                        if characters_count is None:
-                            characters_count = fallback_characters
-                        if putted_count is None:
-                            putted_count = fallback_putted
+                    batch_available = (
+                        batch_state.get("available")
+                        if isinstance(batch_state.get("available"), dict)
+                        else {}
+                    )
+                    need_characters = (
+                        characters_count is None
+                        and bool(getattr(self, "characters_available", False))
+                        and batch_available.get("characters") is not False
+                    )
+                    need_putted = (
+                        putted_count is None
+                        and bool(getattr(self, "putted_chars_available", False))
+                        and batch_available.get("putted") is not False
+                    )
+                    if need_characters or need_putted:
+                        # Only supplement counters that this mod is expected to
+                        # expose. Unconditionally calling get_dual_counts_individual()
+                        # opens extra WebSocket connections on single-counter mods,
+                        # starving wait_for_stable_snapshot() timeouts.
+                        if need_characters:
+                            try:
+                                characters_count = self._get_characters_count_individual()
+                            except Exception:
+                                characters_count = None
+                        if need_putted:
+                            try:
+                                putted_count = self._get_putted_chars_individual()
+                            except Exception:
+                                putted_count = None
                     state = {
                         "characters_count": characters_count,
                         "putted_characters": putted_count,
